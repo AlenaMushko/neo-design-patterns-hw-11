@@ -1,0 +1,61 @@
+import * as fs from "fs/promises";
+
+import { AccessLogWriter } from "./mediator/writers/AccessLogWriter";
+import { TransactionWriter } from "./mediator/writers/TransactionWriter";
+import { ErrorLogWriter } from "./mediator/writers/ErrorLogWriter";
+import { RejectedWriter } from "./mediator/writers/RejectedWriter";
+import { DataRecord } from "./models/DataRecord";
+import { buildAccessLogChain } from "./chain/chains/AccessLogChain";
+import { buildTransactionChain } from "./chain/chains/TransactionChain";
+import { buildSystemErrorChain } from "./chain/chains/SystemErrorChain";
+import { ProcessingMediator } from "./mediator/ProcessingMediator";
+
+const handlerMap = {
+  access_log: buildAccessLogChain,
+  transaction: buildTransactionChain,
+  system_error: buildSystemErrorChain,
+};
+
+async function main() {
+  const data = await fs.readFile("src/data/records.json", "utf-8");
+  const records: DataRecord[] = JSON.parse(data);
+
+  const mediator = new ProcessingMediator(
+    new AccessLogWriter(),
+    new TransactionWriter(),
+    new ErrorLogWriter(),
+    new RejectedWriter()
+  );
+
+  let ok = 0;
+  let failed = 0;
+
+  for (const record of records) {
+    const build = handlerMap[record.type];
+    if (!build) {
+      failed++;
+      mediator.onRejected(record, "Unsupported record type");
+      continue;
+    }
+
+    const handler = build();
+
+    try {
+      const processed = handler.handle(record);
+      mediator.onSuccess(processed);
+      ok++;
+    } catch (e: any) {
+      failed++;
+      mediator.onRejected(record, e.message);
+    }
+  }
+
+  await mediator.finalize();
+
+  console.log("[INFO] Завантажено записів:", records.length);
+  console.log("[INFO] Успішно оброблено:", ok);
+  console.log("[WARN] Відхилено з помилками:", failed);
+  console.log("[INFO] Звіт збережено у директорії output/");
+}
+
+main();
